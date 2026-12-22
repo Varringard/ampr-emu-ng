@@ -1,19 +1,34 @@
-# ampr-emu-ng
+Software emulator of the PS5 AMPR file APIs: a fakelib `libSceAmpr.sprx`
+for games run from dumps, whether a .pkg mounted by
+[kraken-mount](https://github.com/quer3q/kraken-mount), zstd or LZ4 packs,
+or plain files. 
 
-A hard fork of [drakmor/ampr_emu](https://github.com/drakmor/ampr_emu), built to run PKG, zstd, LZ4 and plain games quickly and reliably.
+It is a Rust rewrite of [drakmor/ampr_emu](https://github.com/drakmor/ampr_emu).
 
-## How to
+## Compatibility
 
-### Use
+By harsh estimate, about 90% of games run well. Games that stream a lot of
+data while you play can stutter. Games reported as working are on the
+[compatibility list](https://github.com/quer3q/ampr-emu-ng/issues?q=label%3Aworks);
+a title there may still name the original problem, and the last comment
+gives the version that works.
 
-Copy `libSceAmpr.sprx` into the game's `fakelib/`, mount the game with
-ShadowMountPlus and turn off fakelib updates in its settings. At launch the
-console shows `ampr-emu-ng: vx.x.x (zstd) running`, where the mode is `zstd`,
-`pkg`, `lz4`, or `plain` for a game with only loose files.
+> [!WARNING]
+> Games that stream a lot of data while you play can stutter.
 
-A PKG game runs through [kraken-mount](https://github.com/quer3q/kraken-mount),
-the PKG launcher, which copies `libSceAmpr.sprx` into the game's `fakelib/`
-itself.
+## Reporting a game
+
+Open an issue with the
+[Game report form](https://github.com/quer3q/ampr-emu-ng/issues/new?template=game-report.yml);
+blank issues are turned off. Use one issue per game, and search open and
+closed issues for the title ID first: if the game is already there, add a
+comment instead.
+
+For a crash, a hang or stutter, attach the debug build's logs as files.
+Take `libSceAmpr-debug.sprx` from the
+[latest release](https://github.com/quer3q/ampr-emu-ng/releases), rename
+it to `libSceAmpr.sprx` and put it in the game's `fakelib/` in place of the
+release file. The form lists which logs to collect.
 
 ### Make packs
 
