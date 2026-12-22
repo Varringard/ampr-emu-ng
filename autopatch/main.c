@@ -21,18 +21,73 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
-#define STATE_DIR      "/data/ampr-autopatch"
-#define SPRX_SRC_PATH  "/data/ampr-autopatch/libSceAmpr.sprx"
-#define LOCK_PATH      "/data/ampr-autopatch/ampr-autopatch.lock"
-#define LOG_PATH       "/data/ampr-autopatch/autopatch.log"
-#define SCAN_INTERVAL  15
-#define MIN_AGE_SEC    10
-#define MAX_EBOOT_SZ   (192UL * 1024UL * 1024UL)
+#define STATE_DIR        "/data/ampr-autopatch"
+#define SPRX_SRC_PATH    "/data/ampr-autopatch/libSceAmpr.sprx"
+#define LOCK_PATH        "/data/ampr-autopatch/ampr-autopatch.lock"
+#define LOG_PATH         "/data/ampr-autopatch/autopatch.log"
+#define SEEN_EXFAT_PATH  "/data/ampr-autopatch/seen_exfat.txt"
+#define EXFAT_MNT_DIR    "/mnt/ampr-autopatch"
+#define SCAN_INTERVAL    15
+#define MIN_AGE_SEC      10
+#define MIN_EXFAT_AGE    20
+#define MIN_EXFAT_SIZE   (1024ULL * 1024ULL)
+#define MAX_EBOOT_SZ     (192UL * 1024UL * 1024UL)
+
+/* PS5 LVD ioctl ABI (from ShadowMountPlus) */
+#define LVD_CTRL_PATH                 "/dev/lvdctl"
+#define SCE_LVD_IOC_ATTACH_V0         0xC0286D00UL
+#define SCE_LVD_IOC_DETACH            0xC0286D01UL
+#define LVD_ATTACH_IO_VERSION_V0      0u
+#define LVD_ATTACH_FLAG_BASE          0x0004u
+#define LVD_ATTACH_FLAG_SINGLE_SAVE   0x0010u
+#define LVD_ATTACH_FLAGS_SINGLE_RW    (LVD_ATTACH_FLAG_BASE | LVD_ATTACH_FLAG_SINGLE_SAVE)
+#define LVD_ATTACH_IMAGE_TYPE_SAVE    5u
+#define LVD_SECTOR_SIZE_EXFAT         512u
+#define LVD_SECONDARY_UNIT_IMAGE_IO   0x10000u
+#define LVD_ENTRY_TYPE_FILE           1u
+#define LVD_ENTRY_FLAG_NO_BITMAP      0x1u
+
+typedef struct {
+    uint16_t source_type;
+    uint16_t flags;
+    uint32_t reserved0;
+    const char *path;
+    uint64_t offset;
+    uint64_t size;
+    const char *bitmap_path;
+    uint64_t bitmap_offset;
+    uint64_t bitmap_size;
+} lvd_ioctl_layer_v0_t;
+
+typedef struct {
+    uint32_t io_version;
+    int32_t device_id;
+    uint32_t sector_size;
+    uint32_t secondary_unit;
+    uint16_t flags;
+    uint16_t image_type;
+    uint32_t layer_count;
+    uint64_t device_size;
+    lvd_ioctl_layer_v0_t *layers_ptr;
+} lvd_ioctl_attach_v0_t;
+
+typedef struct {
+    uint32_t reserved0;
+    int32_t device_id;
+    uint8_t reserved[0x20];
+} lvd_ioctl_detach_t;
+
+_Static_assert(sizeof(lvd_ioctl_attach_v0_t) == 0x28, "lvd attach v0 ABI size");
+_Static_assert(sizeof(lvd_ioctl_detach_t) == 0x28, "lvd detach ABI size");
 
 typedef struct {
     char type;
@@ -362,7 +417,7 @@ static bool is_fake_self(const uint8_t *buf, size_t len) {
     return magic == 0xEEF51454U || magic == 0x1D3D154FU;
 }
 
-static void process_game_dir(const char *game_dir, const char *game_name) {
+static void process_game_dir(const char *game_dir, const char *game_name, bool use_seen_cache) {
     char idx_path[1024], eboot_path[1024], fakelib_dir[1024], sprx_path[1024];
     snprintf(idx_path, sizeof(idx_path), "%s/ampr_emu.index", game_dir);
     snprintf(eboot_path, sizeof(eboot_path), "%s/eboot.bin", game_dir);
@@ -374,16 +429,18 @@ static void process_game_dir(const char *game_dir, const char *game_name) {
 
     struct stat st_eb;
     if (stat(eboot_path, &st_eb) != 0) return;
-    time_t now = time(NULL);
-    if (now > st_eb.st_mtime && (now - st_eb.st_mtime) < MIN_AGE_SEC) return;
+    if (use_seen_cache) {
+        time_t now = time(NULL);
+        if (now > st_eb.st_mtime && (now - st_eb.st_mtime) < MIN_AGE_SEC) return;
+    }
 
     if (has_pack_files(game_dir)) {
         /* Skip packed titles (zstd/lz4/.pak) — they also require open/stat hooks. */
-        mark_seen(game_dir, st_eb.st_mtime, st_eb.st_size, g_sprx_size);
+        if (use_seen_cache) mark_seen(game_dir, st_eb.st_mtime, st_eb.st_size, g_sprx_size);
         return;
     }
 
-    if (is_seen(game_dir, st_eb.st_mtime, st_eb.st_size, g_sprx_size)) {
+    if (use_seen_cache && is_seen(game_dir, st_eb.st_mtime, st_eb.st_size, g_sprx_size)) {
         return;
     }
 
@@ -395,7 +452,7 @@ static void process_game_dir(const char *game_dir, const char *game_name) {
     if (!read_file_all(eboot_path, &eb, &eb_sz, MAX_EBOOT_SZ)) return;
     if (!is_fake_self(eb, eb_sz)) {
         free(eb);
-        mark_seen(game_dir, st_eb.st_mtime, st_eb.st_size, g_sprx_size);
+        if (use_seen_cache) mark_seen(game_dir, st_eb.st_mtime, st_eb.st_size, g_sprx_size);
         return;
     }
 
@@ -410,7 +467,7 @@ static void process_game_dir(const char *game_dir, const char *game_name) {
     }
     if (!has_ampr_import) {
         free(eb);
-        mark_seen(game_dir, st_eb.st_mtime, st_eb.st_size, g_sprx_size);
+        if (use_seen_cache) mark_seen(game_dir, st_eb.st_mtime, st_eb.st_size, g_sprx_size);
         return;
     }
 
@@ -440,6 +497,20 @@ static void process_game_dir(const char *game_dir, const char *game_name) {
         char bak_path[1024];
         snprintf(bak_path, sizeof(bak_path), "%s/eboot.bin.orig", game_dir);
         if (!file_exists(bak_path)) {
+            if (!use_seen_cache) {
+                /* Inside an .exfat image, verify free space before copying eboot.bin. */
+                struct statfs sfs;
+                if (statfs(game_dir, &sfs) == 0) {
+                    uint64_t avail = (uint64_t)(sfs.f_bavail > 0 ? sfs.f_bavail : 0) * (uint64_t)sfs.f_bsize;
+                    uint64_t need = (uint64_t)eb_sz + (uint64_t)g_sprx_size + (4ULL * 1024ULL * 1024ULL);
+                    if (avail < need) {
+                        log_msg("ERROR %s: not enough free space in image (%llu < %llu bytes)",
+                                game_name, (unsigned long long)avail, (unsigned long long)need);
+                        free(eb);
+                        return;
+                    }
+                }
+            }
             if (!copy_file(eboot_path, bak_path)) {
                 log_msg("ERROR %s: failed to create backup %s (errno=%d)", game_name, bak_path, errno);
                 free(eb);
@@ -492,8 +563,261 @@ static void process_game_dir(const char *game_dir, const char *game_name) {
         notify(msg);
     }
 
-    if (stat(eboot_path, &st_eb) == 0) {
+    if (use_seen_cache && stat(eboot_path, &st_eb) == 0) {
         mark_seen(game_dir, st_eb.st_mtime, st_eb.st_size, g_sprx_size);
+    }
+}
+
+/* ---------- Automatic .exfat support (LVD + exfatfs) ---------- */
+
+static void load_seen_exfat_cache(void) {
+    FILE *fp = fopen(SEEN_EXFAT_PATH, "r");
+    if (!fp) return;
+    char line[1024];
+    while (fgets(line, sizeof(line), fp)) {
+        long long sz = 0, mt = 0;
+        unsigned long long sprx_sz = 0;
+        char path[512];
+        if (sscanf(line, "%lld %lld %llu %511[^\r\n]", &sz, &mt, &sprx_sz, path) == 4) {
+            mark_seen(path, (time_t)mt, (off_t)sz, (size_t)sprx_sz);
+        }
+    }
+    fclose(fp);
+}
+
+static void save_seen_exfat_entry(const char *path, time_t mtime, off_t sz, size_t sprx_sz) {
+    mark_seen(path, mtime, sz, sprx_sz);
+    FILE *fp = fopen(SEEN_EXFAT_PATH, "w");
+    if (!fp) return;
+    for (int i = 0; i < g_seen_count; i++) {
+        size_t len = strlen(g_seen[i].dir);
+        if (len > 6 && strcasecmp(g_seen[i].dir + len - 6, ".exfat") == 0) {
+            fprintf(fp, "%lld %lld %llu %s\n",
+                    (long long)g_seen[i].eboot_size,
+                    (long long)g_seen[i].eboot_mtime,
+                    (unsigned long long)g_seen[i].sprx_size,
+                    g_seen[i].dir);
+        }
+    }
+    fclose(fp);
+}
+
+static bool is_exfat_filename(const char *name) {
+    size_t len = strlen(name);
+    return len > 6 && strcasecmp(name + len - 6, ".exfat") == 0;
+}
+
+static bool has_download_marker(const char *path) {
+    char tmp[1088];
+    snprintf(tmp, sizeof(tmp), "%s.part", path);
+    if (file_exists(tmp)) return true;
+    snprintf(tmp, sizeof(tmp), "%s.resume", path);
+    if (file_exists(tmp)) return true;
+    return false;
+}
+
+static bool has_exfat_magic(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    uint8_t hdr[16];
+    ssize_t n = read(fd, hdr, sizeof(hdr));
+    close(fd);
+    return n == (ssize_t)sizeof(hdr) && memcmp(hdr + 3, "EXFAT   ", 8) == 0;
+}
+
+static bool is_image_currently_mounted(const char *filename) {
+    char stem[256];
+    snprintf(stem, sizeof(stem), "%s", filename);
+    size_t slen = strlen(stem);
+    if (slen > 6 && strcasecmp(stem + slen - 6, ".exfat") == 0) {
+        stem[slen - 6] = '\0';
+    }
+    int count = getfsstat(NULL, 0, MNT_NOWAIT);
+    if (count <= 0) return false;
+    struct statfs *buf = (struct statfs *)calloc((size_t)count + 8, sizeof(struct statfs));
+    if (!buf) return false;
+    int got = getfsstat(buf, (long)(((size_t)count + 8) * sizeof(struct statfs)), MNT_NOWAIT);
+    bool busy = false;
+    for (int i = 0; i < got; i++) {
+        if (strcmp(buf[i].f_mntonname, EXFAT_MNT_DIR) == 0) {
+            busy = true;
+            break;
+        }
+        if (strncmp(buf[i].f_mntonname, "/mnt/shadowmnt/", 15) == 0 ||
+            strncmp(buf[i].f_mntonname, "/mnt/ps5upload/", 15) == 0) {
+            if (stem[0] != '\0' && strstr(buf[i].f_mntonname, stem) != NULL) {
+                busy = true;
+                break;
+            }
+        }
+    }
+    free(buf);
+    return busy;
+}
+
+static bool wait_dev_state(const char *devpath, bool want_exists, int retries) {
+    for (int i = 0; i < retries; i++) {
+        struct stat st;
+        if (stat(devpath, &st) == 0) {
+            if (want_exists) return true;
+        } else if (!want_exists && (errno == ENOENT || errno == ENOTDIR)) {
+            return true;
+        }
+        usleep(100000);
+    }
+    return false;
+}
+
+static bool lvd_attach_rw(const char *img_path, uint64_t img_size, int *out_unit, char *out_dev, size_t dev_cap) {
+    int fd = open(LVD_CTRL_PATH, O_RDWR);
+    if (fd < 0) {
+        log_msg("EXFAT open %s failed: errno=%d", LVD_CTRL_PATH, errno);
+        return false;
+    }
+    lvd_ioctl_layer_v0_t layer;
+    memset(&layer, 0, sizeof(layer));
+    layer.source_type = LVD_ENTRY_TYPE_FILE;
+    layer.flags = LVD_ENTRY_FLAG_NO_BITMAP;
+    layer.path = img_path;
+    layer.offset = 0;
+    layer.size = img_size;
+
+    lvd_ioctl_attach_v0_t req;
+    memset(&req, 0, sizeof(req));
+    req.io_version = LVD_ATTACH_IO_VERSION_V0;
+    req.device_id = -1;
+    req.sector_size = LVD_SECTOR_SIZE_EXFAT;
+    req.secondary_unit = LVD_SECONDARY_UNIT_IMAGE_IO;
+    req.flags = LVD_ATTACH_FLAGS_SINGLE_RW;
+    req.image_type = LVD_ATTACH_IMAGE_TYPE_SAVE;
+    req.layer_count = 1;
+    req.device_size = img_size;
+    req.layers_ptr = &layer;
+
+    int ret = ioctl(fd, SCE_LVD_IOC_ATTACH_V0, &req);
+    int err = errno;
+    close(fd);
+    if (ret != 0 || req.device_id < 0) {
+        log_msg("EXFAT lvd attach failed for %s: ret=%d errno=%d unit=%d", img_path, ret, err, req.device_id);
+        return false;
+    }
+    *out_unit = req.device_id;
+    snprintf(out_dev, dev_cap, "/dev/lvd%d", req.device_id);
+    if (!wait_dev_state(out_dev, true, 50)) {
+        log_msg("EXFAT device %s did not appear", out_dev);
+        int dfd = open(LVD_CTRL_PATH, O_RDWR);
+        if (dfd >= 0) {
+            lvd_ioctl_detach_t dreq;
+            memset(&dreq, 0, sizeof(dreq));
+            dreq.device_id = req.device_id;
+            ioctl(dfd, SCE_LVD_IOC_DETACH, &dreq);
+            close(dfd);
+        }
+        return false;
+    }
+    return true;
+}
+
+static void lvd_detach(int unit_id, const char *devpath) {
+    int fd = open(LVD_CTRL_PATH, O_RDWR);
+    if (fd >= 0) {
+        lvd_ioctl_detach_t dreq;
+        memset(&dreq, 0, sizeof(dreq));
+        dreq.device_id = unit_id;
+        if (ioctl(fd, SCE_LVD_IOC_DETACH, &dreq) != 0) {
+            log_msg("EXFAT lvd detach unit=%d failed: errno=%d", unit_id, errno);
+        }
+        close(fd);
+    }
+    wait_dev_state(devpath, false, 50);
+}
+
+static bool mount_exfat_rw(const char *devname, const char *mnt_dir) {
+    ensure_dir(mnt_dir);
+    char errmsg[256];
+    memset(errmsg, 0, sizeof(errmsg));
+#define IOV_STR(s) { (void *)(s), (s) ? strlen(s) + 1 : 0 }
+    struct iovec iov[] = {
+        IOV_STR("from"),        IOV_STR(devname),
+        IOV_STR("fspath"),      IOV_STR(mnt_dir),
+        IOV_STR("fstype"),      IOV_STR("exfatfs"),
+        IOV_STR("budgetid"),    IOV_STR("game"),
+        IOV_STR("large"),       IOV_STR("yes"),
+        IOV_STR("timezone"),    IOV_STR("static"),
+        IOV_STR("async"),       IOV_STR(NULL),
+        IOV_STR("noatime"),     IOV_STR(NULL),
+        IOV_STR("ignoreacl"),   IOV_STR(NULL),
+        IOV_STR("automounted"), IOV_STR(NULL),
+        IOV_STR("errmsg"),      { (void *)errmsg, sizeof(errmsg) },
+    };
+#undef IOV_STR
+    if (nmount(iov, (unsigned int)(sizeof(iov) / sizeof(iov[0])), 0) != 0) {
+        log_msg("EXFAT nmount rw failed for %s: errno=%d msg=%s", devname, errno, errmsg);
+        return false;
+    }
+    struct statfs sfs;
+    if (statfs(mnt_dir, &sfs) != 0 || strcmp(sfs.f_fstypename, "exfatfs") != 0) {
+        log_msg("EXFAT nmount verification failed for %s", mnt_dir);
+        unmount(mnt_dir, 0);
+        return false;
+    }
+    return true;
+}
+
+static void process_exfat_image(const char *img_path, const char *img_name) {
+    struct stat st;
+    if (stat(img_path, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    if ((uint64_t)st.st_size < MIN_EXFAT_SIZE) return;
+    if (has_download_marker(img_path)) return;
+
+    time_t now = time(NULL);
+    if (now > st.st_mtime && (now - st.st_mtime) < MIN_EXFAT_AGE) return;
+
+    if (is_seen(img_path, st.st_mtime, st.st_size, g_sprx_size)) return;
+    if (is_image_currently_mounted(img_name)) {
+        /* ShadowMount+ or a game currently holds this image; retry next cycle. */
+        return;
+    }
+    if (!has_exfat_magic(img_path)) {
+        save_seen_exfat_entry(img_path, st.st_mtime, st.st_size, g_sprx_size);
+        return;
+    }
+
+    int unit = -1;
+    char devname[64];
+    if (!lvd_attach_rw(img_path, (uint64_t)st.st_size, &unit, devname, sizeof(devname))) {
+        return;
+    }
+    if (!mount_exfat_rw(devname, EXFAT_MNT_DIR)) {
+        rmdir(EXFAT_MNT_DIR);
+        lvd_detach(unit, devname);
+        return;
+    }
+
+    log_msg("EXFAT inspecting %s (unit=%d)", img_name, unit);
+    process_game_dir(EXFAT_MNT_DIR, img_name, false);
+
+    sync();
+    bool unmounted = false;
+    for (int i = 0; i < 10; i++) {
+        if (unmount(EXFAT_MNT_DIR, 0) == 0 || errno == EINVAL || errno == ENOENT) {
+            unmounted = true;
+            break;
+        }
+        usleep(200000);
+    }
+    if (!unmounted) {
+        log_msg("ERROR EXFAT unmount %s failed (errno=%d); leaving unit=%d attached", EXFAT_MNT_DIR, errno, unit);
+        return;
+    }
+    rmdir(EXFAT_MNT_DIR);
+    lvd_detach(unit, devname);
+
+    struct stat st_after;
+    if (stat(img_path, &st_after) == 0) {
+        save_seen_exfat_entry(img_path, st_after.st_mtime, st_after.st_size, g_sprx_size);
+    } else {
+        save_seen_exfat_entry(img_path, st.st_mtime, st.st_size, g_sprx_size);
     }
 }
 
@@ -505,8 +829,11 @@ static void scan_root(const char *root) {
         if (de->d_name[0] == '.') continue;
         char full[1024];
         snprintf(full, sizeof(full), "%s/%s", root, de->d_name);
-        if (!dir_exists(full)) continue;
-        process_game_dir(full, de->d_name);
+        if (dir_exists(full)) {
+            process_game_dir(full, de->d_name, true);
+        } else if (is_exfat_filename(de->d_name) && file_exists(full)) {
+            process_exfat_image(full, de->d_name);
+        }
     }
     closedir(d);
 }
@@ -540,7 +867,8 @@ int main(void) {
         return 0; /* already running */
     }
 
-    log_msg("ampr-autopatch started (pid=%d, interval=%ds)", (int)getpid(), SCAN_INTERVAL);
+    log_msg("ampr-autopatch started (pid=%d, interval=%ds, exfat=on)", (int)getpid(), SCAN_INTERVAL);
+    load_seen_exfat_cache();
     if (!reload_sprx()) {
         log_msg("WARNING: %s not found yet; will retry on each scan", SPRX_SRC_PATH);
     }

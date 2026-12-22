@@ -16,7 +16,7 @@ It is a Rust rewrite of [drakmor/ampr_emu](https://github.com/drakmor/ampr_emu).
 1. **Non-fatal hook fallback (`crates/ampr-sys/src/rt/hook.rs`)** — when `sceKernelMprotect` returns `0x8002000d (EACCES)`, `libSceAmpr.sprx` populates the original `libkernel` function slots and returns `0` instead of aborting `module_start` with `0xa0020104 (PRX_PROCESS_STARTUP_FAILURE)`.
 2. **All 17 APR exports (`exports.rs`, `tools/generate_payload_exports.py`)** — `libSceAmpr.sprx` directly exports all 16 `sceKernelApr*` functions plus `sceKernelWaitCommandBufferCompletion` (`exports=154`).
 3. **Import redirect script (`tools/patch_eboot_apr.py`)** — redirects a game's `sceKernelApr*` imports in `eboot.bin` from `libkernel` to `libSceAmpr`, bypassing `mprotect` and inline `libkernel` hooks completely (6 bytes for Castlevania `PPSA35399`).
-4. **Automatic background daemon (`autopatch/ampr-autopatch.elf`)** — optional PS5 payload for autostart that periodically scans game folders and prepares unpacked `AMPRIDX3` dumps automatically (updates `fakelib/libSceAmpr.sprx`, patches `sceKernelApr*` imports in `eboot.bin`, fixes `Il2cppUserAssemblies.prx` case mismatch, keeps backups, and shows PS5 notifications).
+4. **Automatic background daemon (`autopatch/ampr-autopatch.elf`)** — optional PS5 payload for autostart that periodically scans game folders **and `.exfat` images** and prepares unpacked `AMPRIDX3` dumps automatically (temporarily mounts `.exfat` RW via LVD + `exfatfs`, updates `fakelib/libSceAmpr.sprx`, patches `sceKernelApr*` imports in `eboot.bin`, fixes `Il2cppUserAssemblies.prx` case mismatch, keeps backups, unmounts cleanly, and shows PS5 notifications).
 
 ## Automatic installation (`ampr-autopatch.elf`, recommended)
 
@@ -27,7 +27,7 @@ Download `ampr-autopatch.elf` and `libSceAmpr.sprx` from [Releases](https://gith
 3. Create `/data/AniketosHEN/payloads/ampr-autopatch.elf.auto_start` containing `1` (so AniketosHEN starts it automatically on boot).
 4. Launch `ampr-autopatch.elf` once (or reboot the PS5).
 
-The daemon scans `/data/homebrew`, `/data/etaHEN/games`, `/mnt/usb0/homebrew`, `/mnt/usb1/homebrew`, `/mnt/ext0/homebrew`, and `/mnt/ext1/homebrew` every 15 seconds (skipping packed `.pak`/zstd/lz4 dumps and files modified less than 10 seconds ago). Backups are saved as `eboot.bin.orig` and `libSceAmpr.sprx.orig` (outside `fakelib/`), and logs are written to `/data/ampr-autopatch/autopatch.log`.
+The daemon scans `/data/homebrew`, `/data/etaHEN/games`, `/mnt/usb0/homebrew`, `/mnt/usb1/homebrew`, `/mnt/ext0/homebrew`, and `/mnt/ext1/homebrew` every 15 seconds (skipping packed `.pak`/zstd/lz4 dumps, files with `.part`/`.resume` markers, files modified recently, and `.exfat` images currently mounted by ShadowMount+ or `ps5upload`). Processed `.exfat` images are cached in `/data/ampr-autopatch/seen_exfat.txt` so they are never remounted unnecessarily. Backups are saved as `eboot.bin.orig` and `libSceAmpr.sprx.orig` (outside `fakelib/`), and logs are written to `/data/ampr-autopatch/autopatch.log`.
 
 ## Manual installation (per game)
 
