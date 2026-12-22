@@ -43,6 +43,7 @@ const UNUSED_EQUEUE_IDS: core::ops::RangeInclusive<usize> = 55..=63;
 const TRAMP_PAGES: usize =
     (HOOK_COUNT + SAVE_COUNT + LOADER_COUNT + SLOTS_PER_PAGE - 1) / SLOTS_PER_PAGE;
 const PROT_ALL: c_int = sys::SCE_KERNEL_PROT_CPU_ALL;
+const PROT_RW: c_int = sys::SCE_KERNEL_PROT_CPU_READ | sys::SCE_KERNEL_PROT_CPU_RW;
 const PROT_RX: c_int = sys::SCE_KERNEL_PROT_CPU_READ | sys::SCE_KERNEL_PROT_CPU_EXEC;
 
 const _: () = {
@@ -693,7 +694,18 @@ unsafe fn real_mprotect(addr: *const c_void, len: usize, prot: c_int) -> c_int {
 unsafe fn make_code_writable(addr: *mut u8, len: usize) -> bool {
     let b = page_floor(addr as usize);
     let e = page_ceil(addr as usize + len);
-    unsafe { real_mprotect(b as *const c_void, e - b, PROT_ALL) == 0 }
+    let mut rc = unsafe { real_mprotect(b as *const c_void, e - b, PROT_ALL) };
+    if rc != 0 {
+        rc = unsafe { real_mprotect(b as *const c_void, e - b, PROT_RW) };
+    }
+    #[cfg(feature = "mem_report")]
+    if rc != 0 {
+        static LOGGED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        if !LOGGED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+            super::blackbox::diag(b"mprotect_code", rc as u32 as u64, b as u64);
+        }
+    }
+    rc == 0
 }
 
 unsafe fn restore_code_protection(addr: *mut u8, len: usize) {
@@ -718,10 +730,23 @@ unsafe fn protect_tramp_page(t: &mut Tramps, i: usize, prot: c_int) -> bool {
     if t.prot[i] == prot {
         return true;
     }
-    if unsafe { real_mprotect(tramp_page(i) as *const c_void, PAGE, prot) } != 0 {
+    let mut actual_prot = prot;
+    let mut rc = unsafe { real_mprotect(tramp_page(i) as *const c_void, PAGE, prot) };
+    if rc != 0 && prot == PROT_ALL {
+        actual_prot = PROT_RW;
+        rc = unsafe { real_mprotect(tramp_page(i) as *const c_void, PAGE, PROT_RW) };
+    }
+    if rc != 0 {
+        #[cfg(feature = "mem_report")]
+        {
+            static LOGGED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+                super::blackbox::diag(b"mprotect_tramp", rc as u32 as u64, actual_prot as u32 as u64);
+            }
+        }
         return false;
     }
-    t.prot[i] = prot;
+    t.prot[i] = actual_prot;
     true
 }
 
@@ -2022,8 +2047,18 @@ unsafe fn install_all(lib: SceKernelModule) -> c_int {
             };
         if ok {
             installed += 1;
-        } else if spec.mandatory {
-            mandatory_unavailable = true;
+        } else {
+            if !target.is_null() {
+                unsafe { store_slot(lib_slot(i), target) };
+            }
+            if spec.mandatory {
+                mandatory_unavailable = true;
+                #[cfg(feature = "mem_report")]
+                unsafe {
+                    super::blackbox::diag_cstr(b"hook fail", i as u64, spec.symbol.as_ptr());
+                    super::blackbox::diag(b"hook addr", target as u64, alias as u64);
+                }
+            }
         }
     }
 
@@ -2050,7 +2085,9 @@ unsafe fn install_all(lib: SceKernelModule) -> c_int {
 
     if installed == 0 {
         unsafe { refresh(st) };
-        return -1;
+        #[cfg(feature = "mem_report")]
+        super::blackbox::diag(b"hooks skipped", 0, mandatory_unavailable as u64);
+        return 0;
     }
     if mandatory_unavailable {
         // Roll back in reverse; a failed restore keeps its trampoline published.
@@ -2058,7 +2095,9 @@ unsafe fn install_all(lib: SceKernelModule) -> c_int {
             unsafe { uninstall(&mut st.tramp, &mut st.hooks[i]) };
         }
         unsafe { refresh(st) };
-        return -1;
+        #[cfg(feature = "mem_report")]
+        super::blackbox::diag(b"hooks rolled back", installed as u64, 1);
+        return 0;
     }
 
     unsafe { install_loader(st, lib) };

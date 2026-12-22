@@ -167,6 +167,23 @@ pub(crate) fn idx_join(ok: bool) {
     Line::new().s(b"idx join ").s(if ok { b"ok" } else { b"fail" }).emit();
 }
 
+pub(crate) fn diag(tag: &[u8], a: u64, b: u64) {
+    if FD.load(Ordering::Relaxed) < 0 {
+        return;
+    }
+    Line::new().s(tag).s(b" ").x(a).s(b" ").x(b).emit();
+}
+
+pub(crate) unsafe fn diag_cstr(tag: &[u8], id: u64, s: *const c_char) {
+    if FD.load(Ordering::Relaxed) < 0 {
+        return;
+    }
+    let mut l = Line::new();
+    l.s(tag).s(b" ").x(id).s(b" ");
+    unsafe { l.cstr(s) };
+    l.emit();
+}
+
 fn line(op: u8, how: u8, rc: i64, path: *const c_char) {
     let mut l = Line::new();
     l.s(b"fs ").s(&[op, b' ', how, b' ']).x(rc as u64).s(b" ");

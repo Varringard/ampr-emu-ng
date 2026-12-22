@@ -1,70 +1,66 @@
+# ampr-emu-ng (PS5 14.10 Fork)
+
+> **Русская инструкция:** [README.ru.md](README.ru.md)
+>
+> **Fork notice:** This is a fork of [quer3q/ampr-emu-ng](https://github.com/quer3q/ampr-emu-ng) adapted for **PS5 firmware 14.10** where `sceKernelMprotect` denies inline patching of `libkernel` text and `.bss` RX (`0x8002000d EACCES`) with current `AniketosHEN` + `kstuff-ng-14.10`.
+
 Software emulator of the PS5 AMPR file APIs: a fakelib `libSceAmpr.sprx`
 for games run from dumps, whether a .pkg mounted by
 [kraken-mount](https://github.com/quer3q/kraken-mount), zstd or LZ4 packs,
-or plain files. 
+or plain files.
 
 It is a Rust rewrite of [drakmor/ampr_emu](https://github.com/drakmor/ampr_emu).
 
-## Compatibility
+## What changed for PS5 14.10
 
-By harsh estimate, about 90% of games run well. Games that stream a lot of
-data while you play can stutter. Games reported as working are on the
-[compatibility list](https://github.com/quer3q/ampr-emu-ng/issues?q=label%3Aworks);
-a title there may still name the original problem, and the last comment
-gives the version that works.
+1. **Non-fatal hook fallback (`crates/ampr-sys/src/rt/hook.rs`)** — when `sceKernelMprotect` returns `0x8002000d (EACCES)`, `libSceAmpr.sprx` populates the original `libkernel` function slots and returns `0` instead of aborting `module_start` with `0xa0020104 (PRX_PROCESS_STARTUP_FAILURE)`.
+2. **All 17 APR exports (`exports.rs`, `tools/generate_payload_exports.py`)** — `libSceAmpr.sprx` directly exports all 16 `sceKernelApr*` functions plus `sceKernelWaitCommandBufferCompletion` (`exports=154`).
+3. **Import redirect script (`tools/patch_eboot_apr.py`)** — redirects a game's `sceKernelApr*` imports in `eboot.bin` from `libkernel` to `libSceAmpr`, bypassing `mprotect` and inline `libkernel` hooks completely (6 bytes for Castlevania `PPSA35399`).
 
-> [!WARNING]
-> Games that stream a lot of data while you play can stutter.
+## How to install on PS5 14.10
 
-## Reporting a game
+Download `libSceAmpr.sprx` and `patch_eboot_apr.py` from [Releases](https://github.com/Varringard/ampr-emu-ng/releases).
 
-Open an issue with the
-[Game report form](https://github.com/quer3q/ampr-emu-ng/issues/new?template=game-report.yml);
-blank issues are turned off. Use one issue per game, and search open and
-closed issues for the title ID first: if the game is already there, add a
-comment instead.
+1. **Replace `fakelib/libSceAmpr.sprx` in the game folder on PS5:**
+   - Back up the existing `<game>/fakelib/libSceAmpr.sprx` (outside `fakelib/`, e.g. as `<game>/libSceAmpr.sprx.orig`).
+   - Copy the downloaded `libSceAmpr.sprx` to `<game>/fakelib/libSceAmpr.sprx`.
+2. **Patch `<game>/eboot.bin` on your PC:**
+   ```sh
+   python3 patch_eboot_apr.py /path/to/eboot.bin
+   ```
+   - The script automatically detects the game's `libSceAmpr` import suffix, saves `eboot.bin.orig`, and redirects all `sceKernelApr*` imports.
+   - Upload the patched `eboot.bin` back to `<game>/eboot.bin` on the PS5.
+   - (Use `--dry-run` to preview changes first.)
+3. **Launch the game normally** through ShadowMount+ / home screen.
 
-For a crash, a hang or stutter, attach the debug build's logs as files.
-Take `libSceAmpr-debug.sprx` from the
-[latest release](https://github.com/quer3q/ampr-emu-ng/releases), rename
-it to `libSceAmpr.sprx` and put it in the game's `fakelib/` in place of the
-release file. The form lists which logs to collect.
+### Tested game notes
 
-### Make packs
+- **Castlevania: Belmont's Curse (`PPSA35399`, DUPLEX dump):**
+  - Verified running on PS5 14.10 (`AniketosHEN` + `kstuff-ng-14.10` + `ShadowMount+`) with zero `mprotect` / kernel patches.
+  - Also requires copying `<game>/Media/Modules/Il2cppUserAssemblies.prx` to `<game>/Media/Modules/Il2CppUserAssemblies.prx` (uppercase `C`), because `eboot.bin` loads `Il2CppUserAssemblies.prx` by exact case on case-sensitive PS5 `nullfs`.
 
-[ps5-dump-forge](https://github.com/quer3q/ps5-dump-forge) builds PKGs, zstd
-packs and LZ4 packs. Other tools that write the same formats should work too,
-but are untested.
+### Current limitations
 
-### Build
+- Works out of the box with this method for **unpacked (`AMPRIDX3`) dumps** that only need `sceKernelApr*` redirected.
+- **Packed dumps** (`.pak` / zstd / lz4) also rely on `open`/`stat`/`fstat`/`lseek`/`close` hooks in `libkernel`; those still require either redirecting those imports too or an `AniketosHEN`/`kstuff` update allowing userland `sceKernelMprotect` on `libkernel` and `.bss` RX.
+- On firmware where inline `libkernel` hooking works normally, use upstream [quer3q/ampr-emu-ng](https://github.com/quer3q/ampr-emu-ng).
 
-The build needs Docker. The first run builds the toolchain image
-`ampr-emu-ng-ps5:latest` from `ps5/Dockerfile` (Rust 1.100.0, LLVM 19,
-ps5-payload-sdk v0.45); `AMPR_PS5_IMAGE` picks another image.
+## Build
+
+Requires Rust (`rust-src`) and `ps5-payload-sdk` v0.50 (for 14.10) or Docker (`./ps5/build-docker.sh`):
 
 ```sh
-./ps5/build-docker.sh            # make dist
+PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk AMPR_MEM_REPORT=0 make -j$(nproc)
 ```
 
-`dist` builds the PRX, checks it with `tools/verify_payload_prx.py` and
-copies two files to the project root:
-
-- `libSceAmpr.sprx`, the release build;
-- `libSceAmpr-debug.sprx`, the same runtime plus metrics, tuning and
-  failure logs, for testing ([docs/debug-build.md](docs/debug-build.md)).
-
-Every push to main also publishes both files as the
-[beta pre-release](https://github.com/quer3q/ampr-emu-ng/releases/tag/beta);
-its launch notice reads `v<version>-beta.<commit>`.
+Output: `out/release/libSceAmpr.sprx`.
 
 ## Thanks
 
-- [drakmor/ampr_emu](https://github.com/drakmor/ampr_emu), the C++ AMPR
-  emulator this project ports.
-- [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk), the PS5
-  toolchain and libraries.
-- [AnyPS5](https://github.com/boykopovar/AnyPS5), for its libSceAmpr
-  implementation and notes on the libc exports of retail libSceAmpr.
+- [quer3q/ampr-emu-ng](https://github.com/quer3q/ampr-emu-ng) — upstream Rust AMPR emulator.
+- [drakmor/ampr_emu](https://github.com/drakmor/ampr_emu) — original C++ AMPR emulator.
+- [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) — PS5 toolchain and libraries.
+- [AnyPS5](https://github.com/boykopovar/AnyPS5) — libSceAmpr implementation and libc export notes.
 
 ## License
 

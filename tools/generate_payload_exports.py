@@ -44,6 +44,26 @@ EXTRA_EXPORTS = {
         "_ZNSt8time_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE7_Getcat"
         "EPPKNSt6locale5facetEPKS5_",
     "ampr_libc_cxa_call_unexpected": "__cxa_call_unexpected",
+    # Direct APR exports for firmware (e.g. PS5 14.10) where sceKernelMprotect
+    # denies inline patching of libkernel. Redirect game imports with
+    # tools/patch_eboot_apr.py.
+    "ampr_apr_resolve_ids": "sceKernelAprResolveFilepathsToIds",
+    "ampr_apr_resolve_ids_sizes": "sceKernelAprResolveFilepathsToIdsAndFileSizes",
+    "ampr_apr_resolve_prefix_ids": "sceKernelAprResolveFilepathsWithPrefixToIds",
+    "ampr_apr_resolve_prefix_ids_sizes": "sceKernelAprResolveFilepathsWithPrefixToIdsAndFileSizes",
+    "ampr_apr_resolve_ids_each": "sceKernelAprResolveFilepathsToIdsForEach",
+    "ampr_apr_resolve_ids_sizes_each": "sceKernelAprResolveFilepathsToIdsAndFileSizesForEach",
+    "ampr_apr_resolve_prefix_ids_each": "sceKernelAprResolveFilepathsWithPrefixToIdsForEach",
+    "ampr_apr_resolve_prefix_ids_sizes_each": "sceKernelAprResolveFilepathsWithPrefixToIdsAndFileSizesForEach",
+    "ampr_apr_get_file_size": "sceKernelAprGetFileSize",
+    "ampr_apr_get_file_stat": "sceKernelAprGetFileStat",
+    "ampr_apr_submit": "sceKernelAprSubmitCommandBuffer",
+    "ampr_apr_submit_test": "sceKernelAprSubmitCommandBuffer_TEST",
+    "ampr_apr_submit_get_result": "sceKernelAprSubmitCommandBufferAndGetResult",
+    "ampr_apr_submit_get_result_test": "sceKernelAprSubmitCommandBufferAndGetResult_TEST",
+    "ampr_apr_submit_get_id": "sceKernelAprSubmitCommandBufferAndGetId",
+    "ampr_apr_wait": "sceKernelAprWaitCommandBuffer",
+    "ampr_apr_wait_completion": "sceKernelWaitCommandBufferCompletion",
 }
 
 LIBC_IMPORTS = {

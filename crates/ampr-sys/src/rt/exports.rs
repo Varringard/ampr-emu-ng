@@ -1563,6 +1563,8 @@ pub unsafe extern "C" fn module_start(_args: usize, _argp: *const c_void) -> c_i
     }
     unsafe { notify_loaded() };
     let rc = unsafe { hook::amprInstallLibkernelHooks() };
+    #[cfg(feature = "mem_report")]
+    super::blackbox::diag(b"hooks done", rc as u32 as u64, 0);
     // Packed files have no physical copy (ampr_zstd-NNN.pak or the AMPRPAK4
     // volumes), and the game opens some with plain open() before any AMPR
     // call (an engine project descriptor in a zstd title, a data file in an
@@ -2343,4 +2345,195 @@ pub unsafe extern "C" fn sceAmprMeasureCommandSizePushMarker(msg: *const c_char)
 #[no_mangle]
 pub unsafe extern "C" fn sceAmprMeasureCommandSizePopMarker() -> i64 {
     measure_op(op(MARKER_POP))
+}
+
+// Direct APR exports for firmware where inline libkernel hooking via
+// sceKernelMprotect is denied (e.g. PS5 14.10). Pair with
+// tools/patch_eboot_apr.py to redirect a title's sceKernelApr* imports.
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_resolve_ids(
+    path: *const *const c_char,
+    num: u32,
+    ids: *mut u32,
+    err: *mut u32,
+) -> c_int {
+    unsafe { super::services::sceKernelAprResolveFilepathsToIds_emul(path, num, ids, err) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_resolve_ids_sizes(
+    path: *const *const c_char,
+    num: u32,
+    ids: *mut u32,
+    sizes: *mut usize,
+    err: *mut u32,
+) -> c_int {
+    unsafe {
+        super::services::sceKernelAprResolveFilepathsToIdsAndFileSizes_emul(
+            path, num, ids, sizes, err,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_resolve_prefix_ids(
+    prefix: *const c_char,
+    path: *const *const c_char,
+    num: u32,
+    ids: *mut u32,
+    err: *mut u32,
+) -> c_int {
+    unsafe {
+        super::services::sceKernelAprResolveFilepathsWithPrefixToIds_emul(
+            prefix, path, num, ids, err,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_resolve_prefix_ids_sizes(
+    prefix: *const c_char,
+    path: *const *const c_char,
+    num: u32,
+    ids: *mut u32,
+    sizes: *mut usize,
+    err: *mut u32,
+) -> c_int {
+    unsafe {
+        super::services::sceKernelAprResolveFilepathsWithPrefixToIdsAndFileSizes_emul(
+            prefix, path, num, ids, sizes, err,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_resolve_ids_each(
+    path: *const *const c_char,
+    num: u32,
+    ids: *mut u32,
+    results: *mut c_int,
+) -> c_int {
+    unsafe {
+        super::services::sceKernelAprResolveFilepathsToIdsForEach_emul(path, num, ids, results)
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_resolve_ids_sizes_each(
+    path: *const *const c_char,
+    num: u32,
+    ids: *mut u32,
+    sizes: *mut usize,
+    results: *mut c_int,
+) -> c_int {
+    unsafe {
+        super::services::sceKernelAprResolveFilepathsToIdsAndFileSizesForEach_emul(
+            path, num, ids, sizes, results,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_resolve_prefix_ids_each(
+    prefix: *const c_char,
+    path: *const *const c_char,
+    num: u32,
+    ids: *mut u32,
+    results: *mut c_int,
+) -> c_int {
+    unsafe {
+        super::services::sceKernelAprResolveFilepathsWithPrefixToIdsForEach_emul(
+            prefix, path, num, ids, results,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_resolve_prefix_ids_sizes_each(
+    prefix: *const c_char,
+    path: *const *const c_char,
+    num: u32,
+    ids: *mut u32,
+    sizes: *mut usize,
+    results: *mut c_int,
+) -> c_int {
+    unsafe {
+        super::services::sceKernelAprResolveFilepathsWithPrefixToIdsAndFileSizesForEach_emul(
+            prefix, path, num, ids, sizes, results,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_get_file_size(file_id: c_int, out_size: *mut u64) -> c_int {
+    unsafe { super::services::sceKernelAprGetFileSize_emul(file_id, out_size) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_get_file_stat(
+    file_id: c_int,
+    st: *mut c_void,
+) -> c_int {
+    unsafe { super::services::sceKernelAprGetFileStat_emul(file_id, st.cast()) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_submit(cb: *mut c_void, prio: u32) -> c_int {
+    unsafe { super::services::sceKernelAprSubmitCommandBuffer_emul(cb, prio) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_submit_test(
+    cb: *mut c_void,
+    prio: u32,
+    test: *mut c_void,
+) -> c_int {
+    unsafe { super::services::sceKernelAprSubmitCommandBuffer_TEST_emul(cb, prio, test) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_submit_get_result(
+    cb: *mut c_void,
+    prio: u32,
+    res: *mut SceAmmResultBuffer,
+    id: *mut super::sys::SceAprSubmitId,
+) -> c_int {
+    unsafe {
+        super::services::sceKernelAprSubmitCommandBufferAndGetResult_emul(cb, prio, res, id)
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_submit_get_result_test(
+    cb: *mut c_void,
+    prio: u32,
+    res: *mut SceAmmResultBuffer,
+    id: *mut super::sys::SceAprSubmitId,
+    test: *mut c_void,
+) -> c_int {
+    unsafe {
+        super::services::sceKernelAprSubmitCommandBufferAndGetResult_TEST_emul(
+            cb, prio, res, id, test,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_submit_get_id(
+    cb: *mut c_void,
+    prio: u32,
+    id: *mut super::sys::SceAprSubmitId,
+) -> c_int {
+    unsafe { super::services::sceKernelAprSubmitCommandBufferAndGetId_emul(cb, prio, id) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_wait(id: super::sys::SceAprSubmitId) -> c_int {
+    unsafe { super::services::sceKernelAprWaitCommandBuffer_emul(id) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ampr_apr_wait_completion(id: super::sys::SceAprSubmitId) -> c_int {
+    unsafe { super::services::sceKernelWaitCommandBufferCompletion_emul(id) }
 }
