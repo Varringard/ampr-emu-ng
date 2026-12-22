@@ -9,8 +9,20 @@
 1. **Нефатальный fallback хуков (`crates/ampr-sys/src/rt/hook.rs`)** — при отказе `sceKernelMprotect` (`0x8002000d`) сохраняются оригинальные адреса функций `libkernel` и `module_start` возвращает `0` вместо падения с `0xa0020104 (PRX_PROCESS_STARTUP_FAILURE)`.
 2. **Прямой экспорт всех 17 APR-функций (`exports.rs`, `tools/generate_payload_exports.py`)** — `libSceAmpr.sprx` экспортирует все 16 `sceKernelApr*` и `sceKernelWaitCommandBufferCompletion` напрямую (`exports=154`).
 3. **Скрипт-патчер `tools/patch_eboot_apr.py`** — перенаправляет импорты `sceKernelApr*` в `eboot.bin` игры с `libkernel` на `libSceAmpr`, полностью обходя необходимость в `mprotect` и патчах ядра.
+4. **Фоновый демон автопатчинга (`autopatch/ampr-autopatch.elf`)** — опциональный пейлоад для автозагрузки на PS5, который сам сканирует папки с играми и автоматически подготавливает распакованные дампы `AMPRIDX3` (подменяет `fakelib/libSceAmpr.sprx`, патчит импорты `sceKernelApr*` в `eboot.bin`, чинит регистр `Il2cppUserAssemblies.prx`, делает бэкапы и отправляет уведомления на экран).
 
-## Как установить игру на PS5 14.10
+## Автоматическая установка (`ampr-autopatch.elf`, рекомендуется)
+
+Скачай `ampr-autopatch.elf` и `libSceAmpr.sprx` из раздела [Releases](https://github.com/Varringard/ampr-emu-ng/releases).
+
+1. Скопируй `libSceAmpr.sprx` в `/data/ampr-autopatch/libSceAmpr.sprx` на PS5.
+2. Скопируй `ampr-autopatch.elf` в `/data/AniketosHEN/payloads/ampr-autopatch.elf`.
+3. Создай файл `/data/AniketosHEN/payloads/ampr-autopatch.elf.auto_start` с содержимым `1` (для автозапуска через AniketosHEN).
+4. Запусти `ampr-autopatch.elf` один раз (или перезагрузи консоль).
+
+Демон сканирует `/data/homebrew`, `/data/etaHEN/games`, `/mnt/usb0/homebrew`, `/mnt/usb1/homebrew`, `/mnt/ext0/homebrew` и `/mnt/ext1/homebrew` каждые 15 секунд (пропускает запакованные `.pak`/zstd/lz4 дампы и файлы младше 10 секунд). Бэкапы сохраняются как `eboot.bin.orig` и `libSceAmpr.sprx.orig` (за пределами `fakelib/`), лог пишется в `/data/ampr-autopatch/autopatch.log`.
+
+## Ручная установка (для одной игры)
 
 Скачай `libSceAmpr.sprx` и `patch_eboot_apr.py` из раздела [Releases](https://github.com/Varringard/ampr-emu-ng/releases).
 
@@ -45,6 +57,14 @@ PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk AMPR_MEM_REPORT=0 make -j$(nproc)
 ```
 
 Готовый файл: `out/release/libSceAmpr.sprx`.
+
+Сборка демона автопатчинга:
+
+```sh
+make -C autopatch PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk
+```
+
+Готовый файл: `autopatch/ampr-autopatch.elf`.
 
 ## Благодарности
 
